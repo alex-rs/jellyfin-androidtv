@@ -18,9 +18,13 @@ import org.jellyfin.androidtv.R
 import org.jellyfin.androidtv.auth.repository.SessionRepository
 import org.jellyfin.androidtv.auth.repository.UserRepository
 import org.jellyfin.androidtv.auth.store.AuthenticationStore
+import org.jellyfin.androidtv.data.repository.ItemRepository
 import org.jellyfin.androidtv.ui.startup.StartupActivity
 import org.jellyfin.sdk.api.client.ApiClient
+import org.jellyfin.sdk.api.client.extensions.itemsApi
 import org.jellyfin.sdk.api.client.extensions.userViewsApi
+import org.jellyfin.sdk.model.api.ItemFields
+import org.jellyfin.sdk.model.api.request.GetItemsRequest
 import org.jellyfin.sdk.model.api.BaseItemDto
 import org.jellyfin.sdk.model.api.CollectionType
 import org.jellyfin.sdk.model.serializer.toUUIDOrNull
@@ -63,6 +67,8 @@ data class MultiServerResult(
  * The rest of the app keeps working on the active session only: an item from another server is opened by switching the
  * session to its server (see [openOnItsServer]).
  */
+// One place that knows the servers, their clients and libraries, so the hooks in the app stay small
+@Suppress("TooManyFunctions")
 class MultiServerRepository(
 	private val api: ApiClient,
 	private val authenticationStore: AuthenticationStore,
@@ -256,6 +262,91 @@ class MultiServerRepository(
 		return true
 	}
 
+	/**
+	 * The "My media" tiles for the active server's [currentViews]: movies, shows and music libraries that also exist on
+	 * another server become one merged tile per collection type (see [mergeLibraryTiles]).
+	 */
+	suspend fun mergedLibraryTiles(currentViews: List<BaseItemDto>): List<BaseItemDto> {
+		val others = reachableOtherServers()
+		if (others.isEmpty()) return currentViews
+
+		val otherViews = supervisorScope {
+			others.map { server ->
+				async {
+					// Libraries loaded before are used right away (refreshed in the background), only a first load waits
+					val cached = viewCache[server.id to server.userId]
+					if (cached != null) {
+						if (cached.until <= System.currentTimeMillis()) scope.launch { refreshViews(server) }
+						return@async cached.views
+					}
+
+					refreshViews(server).orEmpty()
+				}
+			}.awaitAll().flatten()
+		}
+
+		return mergeLibraryTiles(currentViews, otherViews)
+	}
+
+	private suspend fun refreshViews(server: OtherServer): List<BaseItemDto>? =
+		runCatching { withTimeout(OTHER_SERVER_TIMEOUT) { views(server.id, server.userId, server.api) } }
+			.onFailure { error -> markDown(server, error) }
+			.getOrNull()
+
+	/**
+	 * All items of [query] from the libraries of [collectionType] on the active server and every reachable other
+	 * server. Libraries are small, so each server's full list is loaded (paged, at most [LIBRARY_ITEM_CAP] items per
+	 * server) and merged in memory. Other servers that fail or take longer than [LIBRARY_TIMEOUT] are left out.
+	 */
+	suspend fun fetchLibrary(
+		collectionType: CollectionType,
+		query: GetItemsRequest,
+	): MultiServerResult = withContext(Dispatchers.IO) {
+		val currentServerId = currentServerId
+			?: return@withContext MultiServerResult(emptyList(), IllegalStateException("No session"))
+		val currentUserId = sessionRepository.currentSession.value?.userId
+			?: return@withContext MultiServerResult(emptyList(), IllegalStateException("No session"))
+		// Only what the cards, de-duplication and sorting need: the details screen loads the full item anyway
+		val baseQuery = query.copy(
+			fields = ItemRepository.browseFields + ItemFields.PROVIDER_IDS + ItemFields.SORT_NAME,
+			enableTotalRecordCount = true,
+		)
+
+		suspend fun loadAll(serverId: UUID, userId: UUID, api: ApiClient): List<BaseItemDto> =
+			views(serverId, userId, api)
+				.filter { it.collectionType == collectionType }
+				.flatMap { view -> loadLibrary(api, baseQuery.copy(parentId = view.id)) }
+				.take(LIBRARY_ITEM_CAP)
+
+		supervisorScope {
+			val current = async { runCatching { loadAll(currentServerId, currentUserId, api) } }
+			val other = reachableOtherServers().map { server ->
+				async {
+					// A slow library is only left out of this grid: it must not take the server out of the home rows
+					runCatching { withTimeout(LIBRARY_TIMEOUT) { loadAll(server.id, server.userId, server.api) } }
+						.onFailure { error -> Timber.w(error, "Could not load the library of server ${server.id}") }
+						.getOrNull()
+						?.let { ServerItems(server.id, it) }
+				}
+			}
+
+			val currentResult = current.await()
+			MultiServerResult(
+				results = listOfNotNull(currentResult.getOrNull()?.let { ServerItems(currentServerId, it) }) +
+					other.awaitAll().filterNotNull(),
+				currentServerError = currentResult.exceptionOrNull(),
+			)
+		}
+	}
+
+	private suspend fun loadLibrary(api: ApiClient, query: GetItemsRequest): List<BaseItemDto> = buildList {
+		while (size < LIBRARY_ITEM_CAP) {
+			val page = api.itemsApi.getItems(query.copy(startIndex = size, limit = LIBRARY_PAGE_SIZE)).content
+			addAll(page.items)
+			if (page.items.isEmpty() || size >= page.totalRecordCount) break
+		}
+	}
+
 	private suspend fun libraryParents(parentId: UUID, others: List<OtherServer>): Map<UUID, UUID> {
 		val group = runCatching { libraryGroups(others) }
 			.onFailure { Timber.w(it, "Could not load libraries") }
@@ -318,6 +409,13 @@ class MultiServerRepository(
 		val DOWN_FOR: Duration = 3.minutes
 
 		private val VIEWS_CACHE = 10.minutes
+
+		/**
+		 * Libraries are expected to hold hundreds of items per server; more than this per server are cut off.
+		 */
+		const val LIBRARY_ITEM_CAP = 5000
+		private const val LIBRARY_PAGE_SIZE = 100
+		private val LIBRARY_TIMEOUT = 30.seconds
 
 		private val unsupportedCollectionTypes = setOf(CollectionType.BOOKS, CollectionType.FOLDERS)
 	}

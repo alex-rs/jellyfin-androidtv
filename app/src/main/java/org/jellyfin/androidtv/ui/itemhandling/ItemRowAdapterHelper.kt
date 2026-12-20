@@ -10,6 +10,7 @@ import kotlinx.coroutines.withContext
 import org.jellyfin.androidtv.R
 import org.jellyfin.androidtv.constant.LiveTvOption
 import org.jellyfin.androidtv.data.multiserver.forItem
+import org.jellyfin.androidtv.data.multiserver.mergedLibraryType
 import org.jellyfin.androidtv.data.querying.GetAdditionalPartsRequest
 import org.jellyfin.androidtv.data.querying.GetSpecialsRequest
 import org.jellyfin.androidtv.data.querying.GetTrailersRequest
@@ -232,6 +233,7 @@ fun ItemRowAdapter.retrieveAdditionalParts(api: ApiClient, query: GetAdditionalP
 }
 
 fun ItemRowAdapter.retrieveUserViews(api: ApiClient, userViewsRepository: UserViewsRepository) {
+	if (retrieveMergedUserViews(api, userViewsRepository)) return
 	ProcessLifecycleOwner.get().lifecycleScope.launch {
 		runCatching {
 			val response = withContext(Dispatchers.IO) {
@@ -569,6 +571,7 @@ fun ItemRowAdapter.retrieveItems(
 	startIndex: Int,
 	batchSize: Int
 ) {
+	if (retrieveMergedItems(query, startIndex, batchSize)) return
 	ProcessLifecycleOwner.get().lifecycleScope.launch {
 		runCatching {
 			val response = withContext(Dispatchers.IO) {
@@ -706,6 +709,8 @@ fun ItemRowAdapter.refreshItem(
 ) {
 	if (currentBaseRowItem !is BaseItemDtoBaseRowItem || currentBaseRowItem is AudioQueueBaseRowItem) return
 	val currentBaseItem = currentBaseRowItem.baseItem ?: return
+	// Merged library tiles exist on no server
+	if (mergedLibraryType(currentBaseItem.id) != null) return
 
 	lifecycleOwner.lifecycleScope.launch {
 		runCatching {

@@ -3,10 +3,13 @@ package org.jellyfin.androidtv.data.multiserver
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.collections.shouldHaveSize
+import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.shouldBe
 import org.jellyfin.sdk.model.api.BaseItemDto
 import org.jellyfin.sdk.model.api.BaseItemKind
 import org.jellyfin.sdk.model.api.CollectionType
+import org.jellyfin.sdk.model.api.ItemSortBy
+import org.jellyfin.sdk.model.api.SortOrder
 import org.jellyfin.sdk.model.api.UserItemDataDto
 import java.time.LocalDateTime
 import java.util.UUID
@@ -328,6 +331,87 @@ class MergedItemsTests : FunSpec({
 			val second = view("Movies", CollectionType.MOVIES)
 
 			groupLibraries(linkedMapOf(serverA to listOf(first, second))) shouldHaveSize 2
+		}
+	}
+
+	context("library tiles") {
+		test("a type on several servers becomes one merged tile in place of the first library") {
+			val moviesA = view("Movies", CollectionType.MOVIES)
+			val kidsA = view("Kids", CollectionType.MOVIES)
+			val photosA = view("Photos", CollectionType.PHOTOS)
+			val filmsB = view("Films", CollectionType.MOVIES)
+
+			val tiles = mergeLibraryTiles(listOf(photosA, moviesA, kidsA), listOf(filmsB))
+
+			tiles.map { it.name } shouldContainExactly listOf("Photos", "Movies")
+			tiles[0] shouldBe photosA
+			tiles[1].id shouldBe mergedLibraryId(CollectionType.MOVIES)
+			tiles[1].collectionType shouldBe CollectionType.MOVIES
+			tiles[1].displayPreferencesId shouldBe mergedLibraryId(CollectionType.MOVIES).toString().replace("-", "")
+		}
+
+		test("a type only on another server gets a tile at the end") {
+			val moviesA = view("Movies", CollectionType.MOVIES)
+			val showsB = view("Shows", CollectionType.TVSHOWS)
+
+			val tiles = mergeLibraryTiles(listOf(moviesA), listOf(showsB))
+
+			tiles.map { it.id } shouldContainExactly listOf(moviesA.id, mergedLibraryId(CollectionType.TVSHOWS))
+			tiles[1].name shouldBe "Shows"
+		}
+
+		test("types that cannot be merged and types only on the active server stay as they are") {
+			val moviesA = view("Movies", CollectionType.MOVIES)
+			val photosB = view("Photos", CollectionType.PHOTOS)
+
+			mergeLibraryTiles(listOf(moviesA), listOf(photosB)) shouldContainExactly listOf(moviesA)
+		}
+
+		test("merged tile ids map back to their collection type only") {
+			mergedLibraryType(mergedLibraryId(CollectionType.TVSHOWS)) shouldBe CollectionType.TVSHOWS
+			mergedLibraryType(UUID.randomUUID()).shouldBeNull()
+			mergedLibraryType(null).shouldBeNull()
+		}
+	}
+
+	context("library grid") {
+		test("merges duplicates and keeps unique items of both servers") {
+			val ids = mapOf("Tmdb" to "5")
+			val merged = mergeServerItems(
+				listOf(
+					ServerItems(serverA, listOf(movie("Shared", providerIds = ids), movie("Only A", 2001))),
+					ServerItems(serverB, listOf(movie("Shared", providerIds = ids), movie("Only B", 2002))),
+				),
+				preferredServerId = serverB,
+				mode = MergeMode.LIBRARY,
+			)
+
+			merged.map { it.name } shouldContainExactly listOf("Shared", "Only B", "Only A")
+			merged.first().serverId shouldBe serverB.toString()
+		}
+
+		test("sorts by name, using the sort name when there is one") {
+			val items = listOf(movie("b"), movie("The A").copy(sortName = "a"), movie("C"))
+
+			sortLibraryItems(items, setOf(ItemSortBy.SORT_NAME), setOf(SortOrder.ASCENDING)).map { it.name } shouldContainExactly
+				listOf("The A", "b", "C")
+			sortLibraryItems(items, null, null).map { it.name } shouldContainExactly listOf("The A", "b", "C")
+			sortLibraryItems(items, setOf(ItemSortBy.SORT_NAME), setOf(SortOrder.DESCENDING)).map { it.name } shouldContainExactly
+				listOf("C", "b", "The A")
+		}
+
+		test("sorts by date added, newest first, items without a date last") {
+			val items = listOf(movie("Old", created = day1), movie("None"), movie("New", created = day3), movie("Mid", created = day2))
+
+			sortLibraryItems(items, listOf(ItemSortBy.DATE_CREATED, ItemSortBy.SORT_NAME), setOf(SortOrder.DESCENDING))
+				.map { it.name } shouldContainExactly listOf("New", "Mid", "Old", "None")
+		}
+
+		test("ties are sorted by name") {
+			val items = listOf(movie("Zed", created = day1), movie("Alpha", created = day1))
+
+			sortLibraryItems(items, listOf(ItemSortBy.DATE_CREATED), setOf(SortOrder.DESCENDING)).map { it.name } shouldContainExactly
+				listOf("Alpha", "Zed")
 		}
 	}
 })

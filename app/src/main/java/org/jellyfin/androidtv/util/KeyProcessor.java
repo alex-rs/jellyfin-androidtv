@@ -10,6 +10,7 @@ import androidx.lifecycle.LifecycleOwner;
 
 import org.jellyfin.androidtv.R;
 import org.jellyfin.androidtv.constant.CustomMessage;
+import org.jellyfin.androidtv.data.multiserver.MultiServerHooksKt;
 import org.jellyfin.androidtv.data.repository.CustomMessageRepository;
 import org.jellyfin.androidtv.data.repository.ItemMutationRepository;
 import org.jellyfin.androidtv.ui.itemhandling.AudioQueueBaseRowItem;
@@ -57,6 +58,8 @@ public class KeyProcessor {
 
     public boolean handleKey(int key, BaseRowItem rowItem, FragmentActivity activity) {
         if (rowItem == null) return false;
+        Boolean otherServer = MultiServerHooksKt.handleOtherServerKey(activity, key, rowItem.getBaseItem());
+        if (otherServer != null) return otherServer;
 
         switch (key) {
             case KeyEvent.KEYCODE_MEDIA_PLAY:

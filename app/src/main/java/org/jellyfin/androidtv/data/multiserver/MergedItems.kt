@@ -27,6 +27,9 @@ enum class MergeMode {
 
 	/** Recently added: newest added first. */
 	LATEST,
+
+	/** Library grid: the order of the input is kept, sort with [sortLibraryItems] afterwards. */
+	LIBRARY,
 }
 
 private val providerKeys = listOf("Tmdb", "Imdb", "Tvdb")
@@ -71,6 +74,7 @@ fun mergeServerItems(
 	val ordered = when (mode) {
 		MergeMode.RESUME -> winners.sortedWith(compareByDescending(nullsFirst()) { (_, winner) -> winner.item.userData?.lastPlayedDate })
 		MergeMode.LATEST -> winners.sortedWith(compareByDescending(nullsFirst()) { (_, winner) -> winner.item.dateCreated })
+		MergeMode.LIBRARY -> winners
 		MergeMode.NEXT_UP -> winners.sortedWith(
 			compareBy<Pair<List<Candidate>, Candidate>> { (group, _) -> group.minOf { it.rank } }
 				.thenBy { (group, _) -> group.minOf { it.priority } }

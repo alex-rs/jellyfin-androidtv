@@ -31,8 +31,6 @@ import org.jellyfin.androidtv.constant.LiveTvOption
 import org.jellyfin.androidtv.constant.QueryType
 import org.jellyfin.androidtv.data.model.DataRefreshService
 import org.jellyfin.androidtv.data.multiserver.MultiServerRepository
-import org.jellyfin.androidtv.data.multiserver.handleOtherServerKey
-import org.jellyfin.androidtv.data.multiserver.openOnItsServer
 import org.jellyfin.androidtv.data.repository.CustomMessageRepository
 import org.jellyfin.androidtv.data.repository.NotificationsRepository
 import org.jellyfin.androidtv.data.repository.UserViewsRepository
@@ -187,7 +185,6 @@ class HomeRowsFragment : RowsSupportFragment(), AudioEventListener, View.OnKeyLi
 
 	override fun onKey(v: View?, keyCode: Int, event: KeyEvent?): Boolean {
 		if (event?.action != KeyEvent.ACTION_UP) return false
-		handleOtherServerKey(requireContext(), keyCode, currentItem?.baseItem)?.let { return it }
 		return keyProcessor.handleKey(keyCode, currentItem, activity)
 	}
 
@@ -265,7 +262,6 @@ class HomeRowsFragment : RowsSupportFragment(), AudioEventListener, View.OnKeyLi
 
 			if (item !is BaseRowItem) return
 			if (row !is ListRow) return
-			if (openOnItsServer(requireContext(), item.baseItem)) return
 			@Suppress("UNCHECKED_CAST")
 			itemLauncher.launch(item, row.adapter as MutableObjectAdapter<Any>, requireContext())
 		}
