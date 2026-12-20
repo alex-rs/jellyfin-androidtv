@@ -69,6 +69,12 @@ class StartupActivity : FragmentActivity() {
 		 * not exist on the current server) and the app opens its home screen instead.
 		 */
 		const val EXTRA_SERVER_ID = "ServerId"
+
+		/**
+		 * Optional id of the user to open [EXTRA_SERVER_ID] with. Used when signed in, else the user is picked as
+		 * described for [EXTRA_SERVER_ID].
+		 */
+		const val EXTRA_USER_ID = "UserId"
 	}
 
 	private val startupViewModel: StartupViewModel by viewModel()
@@ -172,10 +178,16 @@ class StartupActivity : FragmentActivity() {
 		return switched
 	}
 
-	private fun requestedServerUser(serverId: UUID): UUID? = pickSignedInUser(
-		users = authenticationStore.getUsers(serverId).orEmpty(),
-		lastUserId = authenticationPreferences[AuthenticationPreferences.lastUserId].toUUIDOrNull(),
-	)
+	private fun requestedServerUser(serverId: UUID): UUID? {
+		val users = authenticationStore.getUsers(serverId).orEmpty()
+		val requestedUserId = intent.getStringExtra(EXTRA_USER_ID)?.toUUIDOrNull()
+		if (requestedUserId != null && users[requestedUserId]?.accessToken != null) return requestedUserId
+
+		return pickSignedInUser(
+			users = users,
+			lastUserId = authenticationPreferences[AuthenticationPreferences.lastUserId].toUUIDOrNull(),
+		)
+	}
 
 	private suspend fun openNextActivity() {
 		val itemId = when {
