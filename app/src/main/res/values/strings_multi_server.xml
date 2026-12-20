@@ -2,9 +2,11 @@
 <resources xmlns:tools="http://schemas.android.com/tools" tools:ignore="MissingTranslation">
 	<string name="multi_server_section">Servers</string>
 	<string name="multi_server_merge">Show items from all servers</string>
-	<string name="multi_server_merge_description">Home rows include items from every server you are signed in to with the same user name</string>
+	<string name="multi_server_merge_description">Home rows and My media include items from every signed-in server</string>
 	<string name="multi_server_preferred">Preferred server</string>
 	<string name="multi_server_preferred_description">When an item is on several servers, the copy on this server is shown, unless the other copy was watched more recently</string>
 	<string name="multi_server_unknown_server">Unknown server</string>
+	<string name="multi_server_included">Included servers</string>
+	<string name="multi_server_included_description">Signed-in servers whose items are shown next to the active server</string>
 	<string name="multi_server_unreachable">%1$s is not reachable right now</string>
 </resources>

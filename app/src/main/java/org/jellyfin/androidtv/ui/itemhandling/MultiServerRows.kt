@@ -2,6 +2,8 @@ package org.jellyfin.androidtv.ui.itemhandling
 
 import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.flow.launchIn
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
 import org.jellyfin.androidtv.data.multiserver.MergeMode
 import org.jellyfin.androidtv.data.multiserver.MultiServerRepository
@@ -19,6 +21,7 @@ import org.koin.core.context.GlobalContext
 import java.util.Collections
 import java.util.UUID
 import java.util.WeakHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Home screen rows that show items from all signed-in servers. Only rows registered here are merged: the same retrieve
@@ -26,10 +29,27 @@ import java.util.WeakHashMap
  */
 object MultiServerRows {
 	private val adapters = Collections.synchronizedMap(WeakHashMap<ItemRowAdapter, Unit>())
+	private val listening = AtomicBoolean(false)
 
 	@JvmStatic
 	fun register(adapter: ItemRowAdapter) {
 		adapters[adapter] = Unit
+		listenForSettings()
+	}
+
+	/**
+	 * Reload the registered rows when a multi-server setting changes, so the change shows without restarting.
+	 */
+	private fun listenForSettings() {
+		if (!listening.compareAndSet(false, true)) return
+		val repository = GlobalContext.getOrNull()?.getOrNull<MultiServerRepository>() ?: return listening.set(false)
+
+		repository.settingsChanged
+			.onEach {
+				val registered = synchronized(adapters) { adapters.keys.toList() }
+				registered.forEach { it.Retrieve() }
+			}
+			.launchIn(ProcessLifecycleOwner.get().lifecycleScope)
 	}
 
 	fun isRegistered(adapter: ItemRowAdapter) = adapters.containsKey(adapter)
@@ -39,6 +59,21 @@ private fun ItemRowAdapter.mergingRepository(): MultiServerRepository? {
 	if (!MultiServerRows.isRegistered(this)) return null
 	val repository = GlobalContext.getOrNull()?.getOrNull<MultiServerRepository>() ?: return null
 	return repository.takeIf { it.isActive }
+}
+
+/**
+ * A row of a library that only exists on another server, after the feature was turned off or that server excluded:
+ * the active server does not know the library, so the row goes away instead of showing an error.
+ */
+private fun ItemRowAdapter.removeOtherServerLibraryRow(parentId: UUID?): Boolean {
+	if (!MultiServerRows.isRegistered(this)) return false
+	val repository = GlobalContext.getOrNull()?.getOrNull<MultiServerRepository>() ?: return false
+	if (!repository.isOtherServerLibrary(parentId)) return false
+	if (repository.otherServers().any { server -> repository.isLibraryOf(server.id, parentId) }) return false
+
+	removeRow()
+	notifyRetrieveFinished()
+	return true
 }
 
 private fun Collection<ItemFields>?.withProviderIds() = orEmpty() + ItemFields.PROVIDER_IDS
@@ -93,7 +128,8 @@ internal fun ItemRowAdapter.retrieveMergedNextUpItems(query: GetNextUpRequest): 
 	transform = { item -> BaseItemDtoBaseRowItem(item, preferParentThumb, isStaticHeight) },
 )
 
-internal fun ItemRowAdapter.retrieveMergedLatestMedia(query: GetLatestMediaRequest): Boolean = retrieveMerged(
+internal fun ItemRowAdapter.retrieveMergedLatestMedia(query: GetLatestMediaRequest): Boolean =
+	removeOtherServerLibraryRow(query.parentId) || retrieveMerged(
 	mode = MergeMode.LATEST,
 	parentId = query.parentId,
 	limit = query.limit,

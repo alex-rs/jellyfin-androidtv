@@ -9,6 +9,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
@@ -86,7 +89,39 @@ class MultiServerRepository(
 	private val viewCache = ConcurrentHashMap<Pair<UUID, UUID>, CachedViews>()
 	private val downUntil = ConcurrentHashMap<UUID, Long>()
 
+	private val _settingsChanged = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+
+	/**
+	 * Emits when a setting changed, so shown rows can reload.
+	 */
+	val settingsChanged: SharedFlow<Unit> = _settingsChanged.asSharedFlow()
+
+	fun onSettingsChanged() {
+		_settingsChanged.tryEmit(Unit)
+	}
+
 	val currentServerId: UUID? get() = sessionRepository.currentSession.value?.serverId
+
+	/**
+	 * Names of all stored servers by id.
+	 */
+	fun serverNames(): Map<UUID, String> = authenticationStore.getServers().mapValues { (_, server) -> server.name }
+
+	/**
+	 * Whether [id] is a library of [serverId] that was loaded before.
+	 */
+	fun isLibraryOf(serverId: UUID, id: UUID?): Boolean =
+		viewCache.any { (key, cached) -> key.first == serverId && cached.views.any { it.id == id } }
+
+	/**
+	 * Whether [id] is a library of another server that was loaded before (used for rows of libraries that only exist
+	 * elsewhere).
+	 */
+	fun isOtherServerLibrary(id: UUID?): Boolean {
+		if (id == null) return false
+		val currentServerId = currentServerId
+		return viewCache.any { (key, cached) -> key.first != currentServerId && cached.views.any { it.id == id } }
+	}
 
 	val enabled: Boolean get() = preferences[MultiServerPreferences.mergeEnabled]
 
