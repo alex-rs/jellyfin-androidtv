@@ -272,9 +272,26 @@ class MultiServerRepository(
 		return currentViews + onlyElsewhere
 	}
 
+	private data class PendingItem(val serverId: UUID, val itemId: UUID, val until: Long)
+
+	@Volatile
+	private var pendingItem: PendingItem? = null
+
+	/**
+	 * The item [openOnItsServer] is opening, once the app runs on its server. The home screen opens it on top of itself,
+	 * so Back returns to the home screen instead of leaving the app. Null (and forgotten) when the switch did not happen.
+	 */
+	fun takePendingItem(): UUID? {
+		val pending = pendingItem ?: return null
+		pendingItem = null
+		val valid = pending.serverId == currentServerId && pending.until > System.currentTimeMillis()
+		return pending.itemId.takeIf { valid }
+	}
+
 	/**
 	 * Open [item] on the server it belongs to, by restarting the app on that server's session (the same way the
-	 * ServerId extra of [StartupActivity] works). Returns false when [item] belongs to the active server.
+	 * ServerId extra of [StartupActivity] works) and then opening the item from the home screen (see
+	 * [takePendingItem]). Returns false when [item] belongs to the active server.
 	 */
 	fun openOnItsServer(context: Context, item: BaseItemDto?): Boolean {
 		val server = otherServerOf(item) ?: return false
@@ -286,9 +303,10 @@ class MultiServerRepository(
 			return true
 		}
 
-		Timber.i("Opening item ${item?.id} on server ${server.id}")
+		val itemId = item?.id ?: return false
+		Timber.i("Opening item $itemId on server ${server.id}")
+		pendingItem = PendingItem(server.id, itemId, System.currentTimeMillis() + PENDING_ITEM_FOR.inWholeMilliseconds)
 		val intent = Intent(context, StartupActivity::class.java).apply {
-			putExtra(StartupActivity.EXTRA_ITEM_ID, item?.id.toString())
 			putExtra(StartupActivity.EXTRA_SERVER_ID, server.id.toString())
 			putExtra(StartupActivity.EXTRA_USER_ID, server.userId.toString())
 			addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
@@ -444,6 +462,7 @@ class MultiServerRepository(
 		val DOWN_FOR: Duration = 3.minutes
 
 		private val VIEWS_CACHE = 10.minutes
+		private val PENDING_ITEM_FOR = 1.minutes
 
 		/**
 		 * Libraries are expected to hold hundreds of items per server; more than this per server are cut off.

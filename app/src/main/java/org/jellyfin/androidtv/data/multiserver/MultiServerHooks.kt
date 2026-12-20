@@ -5,6 +5,7 @@ import android.view.KeyEvent
 import org.jellyfin.sdk.api.client.ApiClient
 import org.jellyfin.sdk.model.api.BaseItemDto
 import org.koin.core.context.GlobalContext
+import java.util.UUID
 
 /**
  * Small entry points for the places in the app that need to know about items from other servers. They do nothing
@@ -29,6 +30,12 @@ fun openOnItsServer(context: Context, item: BaseItemDto?): Boolean {
 	if (item?.serverId == null) return false
 	return multiServerRepository()?.openOnItsServer(context, item) == true
 }
+
+/**
+ * The item of another server that is being opened, once the app runs on that server (see
+ * [MultiServerRepository.takePendingItem]).
+ */
+fun takePendingOtherServerItem(): UUID? = multiServerRepository()?.takePendingItem()
 
 /**
  * Handle a remote key for [item] when it belongs to another server: play and menu open it on its server (the actions
