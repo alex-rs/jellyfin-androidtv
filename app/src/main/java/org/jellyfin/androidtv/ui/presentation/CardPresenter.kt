@@ -45,6 +45,7 @@ import org.jellyfin.androidtv.ui.itemhandling.BaseItemDtoBaseRowItem
 import org.jellyfin.androidtv.ui.itemhandling.BaseRowItem
 import org.jellyfin.androidtv.ui.itemhandling.BaseRowType
 import org.jellyfin.androidtv.ui.itemhandling.GridButtonBaseRowItem
+import org.jellyfin.androidtv.data.multiserver.forItem
 import org.jellyfin.androidtv.util.ImageHelper
 import org.jellyfin.androidtv.util.apiclient.JellyfinImage
 import org.jellyfin.androidtv.util.apiclient.getUrl
@@ -310,7 +311,7 @@ private fun CardViewHolderContent(
 		ItemCard(
 			image = {
 				if (image != null) {
-					val api = koinInject<ApiClient>()
+					val api = koinInject<ApiClient>().forItem(item.baseItem)
 					AsyncImage(
 						url = image.getUrl(
 							api,

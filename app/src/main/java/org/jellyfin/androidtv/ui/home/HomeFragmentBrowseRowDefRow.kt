@@ -9,6 +9,7 @@ import org.jellyfin.androidtv.data.querying.GetUserViewsRequest
 import org.jellyfin.androidtv.preference.UserPreferences
 import org.jellyfin.androidtv.ui.browsing.BrowseRowDef
 import org.jellyfin.androidtv.ui.itemhandling.ItemRowAdapter
+import org.jellyfin.androidtv.ui.itemhandling.MultiServerRows
 import org.jellyfin.androidtv.ui.presentation.CardPresenter
 import org.jellyfin.androidtv.ui.presentation.MutableObjectAdapter
 import org.koin.core.component.KoinComponent
@@ -38,6 +39,7 @@ class HomeFragmentBrowseRowDefRow(
 		}
 
 		rowAdapter.setReRetrieveTriggers(browseRowDef.changeTriggers)
+		MultiServerRows.register(rowAdapter)
 		val row = ListRow(header, rowAdapter)
 		rowAdapter.setRow(row)
 		rowAdapter.Retrieve()

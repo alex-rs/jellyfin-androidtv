@@ -9,6 +9,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.jellyfin.androidtv.R
 import org.jellyfin.androidtv.constant.LiveTvOption
+import org.jellyfin.androidtv.data.multiserver.forItem
 import org.jellyfin.androidtv.data.querying.GetAdditionalPartsRequest
 import org.jellyfin.androidtv.data.querying.GetSpecialsRequest
 import org.jellyfin.androidtv.data.querying.GetTrailersRequest
@@ -72,6 +73,7 @@ fun <T : Any> ItemRowAdapter.setItems(
 }
 
 fun ItemRowAdapter.retrieveResumeItems(api: ApiClient, query: GetResumeItemsRequest) {
+	if (retrieveMergedResumeItems(query)) return
 	ProcessLifecycleOwner.get().lifecycleScope.launch {
 		runCatching {
 			val response = withContext(Dispatchers.IO) {
@@ -98,6 +100,7 @@ fun ItemRowAdapter.retrieveResumeItems(api: ApiClient, query: GetResumeItemsRequ
 }
 
 fun ItemRowAdapter.retrieveNextUpItems(api: ApiClient, query: GetNextUpRequest) {
+	if (retrieveMergedNextUpItems(query)) return
 	ProcessLifecycleOwner.get().lifecycleScope.launch {
 		runCatching {
 			val response = withContext(Dispatchers.IO) {
@@ -157,6 +160,7 @@ fun ItemRowAdapter.retrieveNextUpItems(api: ApiClient, query: GetNextUpRequest) 
 }
 
 fun ItemRowAdapter.retrieveLatestMedia(api: ApiClient, query: GetLatestMediaRequest) {
+	if (retrieveMergedLatestMedia(query)) return
 	ProcessLifecycleOwner.get().lifecycleScope.launch {
 		runCatching {
 			val response = withContext(Dispatchers.IO) {
@@ -706,7 +710,7 @@ fun ItemRowAdapter.refreshItem(
 	lifecycleOwner.lifecycleScope.launch {
 		runCatching {
 			withContext(Dispatchers.IO) {
-				api.userLibraryApi.getItem(itemId = currentBaseItem.id).content
+				api.forItem(currentBaseItem).userLibraryApi.getItem(itemId = currentBaseItem.id).content
 			}
 		}.fold(
 			onSuccess = { refreshedBaseItem ->

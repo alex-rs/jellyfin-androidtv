@@ -18,6 +18,7 @@ class KoinInitializer : Initializer<KoinApplication> {
 			playbackModule,
 			preferenceModule,
 			utilsModule,
+			multiServerModule,
 		)
 	}
 

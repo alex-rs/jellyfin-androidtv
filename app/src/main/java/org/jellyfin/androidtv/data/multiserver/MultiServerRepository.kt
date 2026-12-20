@@ -1,0 +1,320 @@
+package org.jellyfin.androidtv.data.multiserver
+
+import android.content.Context
+import android.content.Intent
+import android.widget.Toast
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.supervisorScope
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import org.jellyfin.androidtv.R
+import org.jellyfin.androidtv.auth.repository.SessionRepository
+import org.jellyfin.androidtv.auth.repository.UserRepository
+import org.jellyfin.androidtv.auth.store.AuthenticationStore
+import org.jellyfin.androidtv.ui.startup.StartupActivity
+import org.jellyfin.sdk.api.client.ApiClient
+import org.jellyfin.sdk.api.client.extensions.userViewsApi
+import org.jellyfin.sdk.model.api.BaseItemDto
+import org.jellyfin.sdk.model.api.CollectionType
+import org.jellyfin.sdk.model.serializer.toUUIDOrNull
+import timber.log.Timber
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.minutes
+import kotlin.time.Duration.Companion.seconds
+
+/**
+ * A signed-in server, other than the active one, whose items are shown on the home screen.
+ */
+data class OtherServer(
+	val id: UUID,
+	val name: String,
+	val userId: UUID,
+	val api: ApiClient,
+)
+
+/**
+ * Items of one row from all servers that answered in time. [currentServerError] is set when the active server failed.
+ */
+data class MultiServerResult(
+	val results: List<ServerItems>,
+	val currentServerError: Throwable?,
+)
+
+/**
+ * Shows items from all signed-in servers on the home screen.
+ *
+ * Only servers with a signed-in user of the same name as the current user take part, so a TV that is also signed in
+ * as somebody else (another profile, a guest) never mixes in that user's items. Each other server gets its own
+ * [ApiClient] with the stored access token and the same per-user device id the session would use, so the server sees
+ * the same device as when the user switches to it.
+ *
+ * A server that fails or does not answer in time is left out for [DOWN_FOR], so an unreachable server costs one
+ * timeout per period instead of one per row.
+ *
+ * The rest of the app keeps working on the active session only: an item from another server is opened by switching the
+ * session to its server (see [openOnItsServer]).
+ */
+class MultiServerRepository(
+	private val api: ApiClient,
+	private val authenticationStore: AuthenticationStore,
+	private val sessionRepository: SessionRepository,
+	private val userRepository: UserRepository,
+	private val preferences: MultiServerPreferences,
+	private val createClient: (address: String, accessToken: String, userId: UUID) -> ApiClient,
+) {
+	private data class ClientKey(val address: String, val accessToken: String, val userId: UUID)
+	private data class CachedClient(val key: ClientKey, val api: ApiClient)
+	private data class CachedViews(val views: List<BaseItemDto>, val until: Long)
+
+	private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+	private val clients = ConcurrentHashMap<UUID, CachedClient>()
+	private val viewCache = ConcurrentHashMap<Pair<UUID, UUID>, CachedViews>()
+	private val downUntil = ConcurrentHashMap<UUID, Long>()
+
+	val currentServerId: UUID? get() = sessionRepository.currentSession.value?.serverId
+
+	val enabled: Boolean get() = preferences[MultiServerPreferences.mergeEnabled]
+
+	/**
+	 * Other servers to show items from, reachable or not. Empty when the feature is off or there is no session.
+	 */
+	fun otherServers(): List<OtherServer> {
+		if (!enabled) return emptyList()
+		val currentServerId = currentServerId ?: return emptyList()
+		val userName = userRepository.currentUser.value?.name?.takeIf { it.isNotBlank() } ?: return emptyList()
+
+		return authenticationStore.getServers()
+			.filterKeys { it != currentServerId }
+			.mapNotNull { (serverId, server) ->
+				val (userId, user) = server.users
+					.filter { (_, user) -> user.accessToken != null && user.name.equals(userName, ignoreCase = true) }
+					.maxByOrNull { (_, user) -> user.lastUsed }
+					?: return@mapNotNull null
+
+				OtherServer(serverId, server.name, userId, client(serverId, server.address, user.accessToken!!, userId))
+			}
+			.sortedBy { it.name.lowercase() }
+	}
+
+	private fun reachableOtherServers(): List<OtherServer> {
+		val now = System.currentTimeMillis()
+		return otherServers().filter { (downUntil[it.id] ?: 0) <= now }
+	}
+
+	private fun markDown(server: OtherServer, error: Throwable) {
+		// Cancellation by the caller (screen closed) says nothing about the server
+		if (error is CancellationException && error !is TimeoutCancellationException) return
+
+		Timber.w(error, "Server ${server.id} failed or did not answer in time, leaving it out for $DOWN_FOR")
+		downUntil[server.id] = System.currentTimeMillis() + DOWN_FOR.inWholeMilliseconds
+	}
+
+	/**
+	 * Whether rows are merged right now: the feature is on and there is at least one other server.
+	 */
+	val isActive: Boolean get() = otherServers().isNotEmpty()
+
+	/**
+	 * The other server [item] belongs to, or null when it belongs to the active server (or is unknown).
+	 */
+	fun otherServerOf(item: BaseItemDto?): OtherServer? {
+		val serverId = item?.serverId?.toUUIDOrNull() ?: return null
+		if (serverId == currentServerId) return null
+		return otherServers().firstOrNull { it.id == serverId }
+	}
+
+	/**
+	 * The server whose copy wins duplicates. Defaults to the active server the first time it is needed, and is then
+	 * kept, so it does not change when opening an item switches the active server.
+	 */
+	fun preferredServerId(): UUID? {
+		val stored = preferences[MultiServerPreferences.preferredServerId].toUUIDOrNull()
+		if (stored != null) return stored
+
+		val current = currentServerId ?: return null
+		preferences[MultiServerPreferences.preferredServerId] = current.toString()
+		return current
+	}
+
+	/**
+	 * The active server and the other servers, for picking the preferred server.
+	 */
+	fun signedInServers(): List<Pair<UUID, String>> {
+		val currentServerId = currentServerId ?: return emptyList()
+		val current = authenticationStore.getServer(currentServerId)?.name ?: return emptyList()
+		return listOf(currentServerId to current) + otherServers().map { it.id to it.name }
+	}
+
+	/**
+	 * Run [fetch] on the active server and all reachable other servers in parallel. [parentId] is a library of any
+	 * server: it is mapped to the same library on each server, and servers without that library are skipped. Other
+	 * servers that fail or do not answer within [OTHER_SERVER_TIMEOUT] are left out.
+	 */
+	suspend fun fetchAll(
+		parentId: UUID?,
+		fetch: suspend (api: ApiClient, parentId: UUID?) -> List<BaseItemDto>,
+	): MultiServerResult = withContext(Dispatchers.IO) {
+		val currentServerId = currentServerId
+			?: return@withContext MultiServerResult(emptyList(), IllegalStateException("No session"))
+		val others = reachableOtherServers()
+		val parents = parentId?.let { libraryParents(it, others) }
+
+		supervisorScope {
+			val current = async {
+				val currentParent = if (parents == null) parentId else parents[currentServerId]
+				if (parentId != null && currentParent == null) Result.success(emptyList())
+				else runCatching { fetch(api, currentParent) }
+			}
+
+			val other = others.map { server ->
+				async {
+					val serverParent = parents?.get(server.id)
+					if (parentId != null && serverParent == null) return@async null
+
+					runCatching { withTimeout(OTHER_SERVER_TIMEOUT) { fetch(server.api, serverParent) } }
+						.onFailure { error -> markDown(server, error) }
+						.getOrNull()
+						?.let { ServerItems(server.id, it) }
+				}
+			}
+
+			val currentResult = current.await()
+			MultiServerResult(
+				results = listOfNotNull(currentResult.getOrNull()?.let { ServerItems(currentServerId, it) }) +
+					other.awaitAll().filterNotNull(),
+				currentServerError = currentResult.exceptionOrNull(),
+			)
+		}
+	}
+
+	/**
+	 * The libraries to show "latest" rows for: [currentViews] plus libraries that only exist on other servers.
+	 *
+	 * Never waits for the network: it uses the libraries loaded before (even if outdated) and refreshes them in the
+	 * background, so libraries that only exist elsewhere show up from the next home screen load on.
+	 */
+	fun latestRowViews(currentViews: Collection<BaseItemDto>): Collection<BaseItemDto> {
+		val others = otherServers()
+		val currentServerId = currentServerId
+		val currentUserId = sessionRepository.currentSession.value?.userId
+		if (others.isEmpty() || currentServerId == null || currentUserId == null) return currentViews
+
+		scope.launch {
+			runCatching { libraryGroups(reachableOtherServers()) }
+				.onFailure { Timber.w(it, "Could not refresh the libraries of other servers") }
+		}
+
+		val cached = buildMap {
+			put(currentServerId, currentViews.toList())
+			for (server in others) viewCache[server.id to server.userId]?.let { put(server.id, it.views) }
+		}
+		if (cached.size < 2) return currentViews
+
+		val preferred = preferredServerId()
+		val onlyElsewhere = groupLibraries(cached)
+			.filter { currentServerId !in it.views }
+			.map { group -> group.views[preferred] ?: group.views.values.first() }
+
+		return currentViews + onlyElsewhere
+	}
+
+	/**
+	 * Open [item] on the server it belongs to, by restarting the app on that server's session (the same way the
+	 * ServerId extra of [StartupActivity] works). Returns false when [item] belongs to the active server.
+	 */
+	fun openOnItsServer(context: Context, item: BaseItemDto?): Boolean {
+		val server = otherServerOf(item) ?: return false
+
+		// Switching to a server that does not answer would end the session and show the server list
+		if ((downUntil[server.id] ?: 0) > System.currentTimeMillis()) {
+			Timber.w("Not opening item ${item?.id}: server ${server.id} is not reachable")
+			Toast.makeText(context, context.getString(R.string.multi_server_unreachable, server.name), Toast.LENGTH_LONG).show()
+			return true
+		}
+
+		Timber.i("Opening item ${item?.id} on server ${server.id}")
+		val intent = Intent(context, StartupActivity::class.java).apply {
+			putExtra(StartupActivity.EXTRA_ITEM_ID, item?.id.toString())
+			putExtra(StartupActivity.EXTRA_SERVER_ID, server.id.toString())
+			putExtra(StartupActivity.EXTRA_USER_ID, server.userId.toString())
+			addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+		}
+		context.startActivity(intent)
+		return true
+	}
+
+	private suspend fun libraryParents(parentId: UUID, others: List<OtherServer>): Map<UUID, UUID> {
+		val group = runCatching { libraryGroups(others) }
+			.onFailure { Timber.w(it, "Could not load libraries") }
+			.getOrDefault(emptyList())
+			.firstOrNull { group -> group.views.values.any { it.id == parentId } }
+
+		// Unknown library: assume it is one of the active server
+		val currentServerId = currentServerId ?: return emptyMap()
+		if (group == null) return mapOf(currentServerId to parentId)
+		return group.views.mapValues { (_, view) -> view.id }
+	}
+
+	private suspend fun libraryGroups(others: List<OtherServer>): List<LibraryGroup> = supervisorScope {
+		val currentServerId = currentServerId ?: return@supervisorScope emptyList()
+		val currentUserId = sessionRepository.currentSession.value?.userId ?: return@supervisorScope emptyList()
+
+		val current = async { currentServerId to views(currentServerId, currentUserId, api) }
+		val other = others.map { server ->
+			async {
+				runCatching { withTimeout(OTHER_SERVER_TIMEOUT) { server.id to views(server.id, server.userId, server.api) } }
+					.onFailure { error -> markDown(server, error) }
+					.getOrNull()
+			}
+		}
+
+		val all = listOf(current.await()) + other.awaitAll().filterNotNull()
+		groupLibraries(all.toMap(LinkedHashMap()))
+	}
+
+	private suspend fun views(serverId: UUID, userId: UUID, api: ApiClient): List<BaseItemDto> {
+		val key = serverId to userId
+		val now = System.currentTimeMillis()
+		viewCache[key]?.takeIf { it.until > now }?.let { return it.views }
+
+		val items = withContext(Dispatchers.IO) { api.userViewsApi.getUserViews().content.items }
+			.filter { it.collectionType !in unsupportedCollectionTypes }
+			.map { it.copy(serverId = serverId.toString()) }
+		viewCache[key] = CachedViews(items, now + VIEWS_CACHE.inWholeMilliseconds)
+		return items
+	}
+
+	private fun client(serverId: UUID, address: String, accessToken: String, userId: UUID): ApiClient {
+		val key = ClientKey(address, accessToken, userId)
+		clients[serverId]?.takeIf { it.key == key }?.let { return it.api }
+
+		val client = createClient(address, accessToken, userId)
+		clients[serverId] = CachedClient(key, client)
+		return client
+	}
+
+	companion object {
+		/**
+		 * How long to wait for another server. Their clients also use short HTTP timeouts (see the Koin module).
+		 */
+		val OTHER_SERVER_TIMEOUT: Duration = 4.seconds
+
+		/**
+		 * How long a server that failed or timed out is left out.
+		 */
+		val DOWN_FOR: Duration = 3.minutes
+
+		private val VIEWS_CACHE = 10.minutes
+
+		private val unsupportedCollectionTypes = setOf(CollectionType.BOOKS, CollectionType.FOLDERS)
+	}
+}
