@@ -24,5 +24,10 @@ class MultiServerPreferences(context: Context) : SharedPreferenceStore(
 		 * was active at that time (so it does not change when opening an item switches the active server).
 		 */
 		var preferredServerId = stringPreference("preferred_server_id", "")
+
+		/**
+		 * Comma separated ids of signed-in servers whose items are not shown. Empty: all servers are included.
+		 */
+		var excludedServerIds = stringPreference("excluded_server_ids", "")
 	}
 }

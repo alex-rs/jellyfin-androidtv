@@ -52,10 +52,10 @@ data class MultiServerResult(
 /**
  * Shows items from all signed-in servers on the home screen.
  *
- * Only servers with a signed-in user of the same name as the current user take part, so a TV that is also signed in
- * as somebody else (another profile, a guest) never mixes in that user's items. Each other server gets its own
- * [ApiClient] with the stored access token and the same per-user device id the session would use, so the server sees
- * the same device as when the user switches to it.
+ * Every stored server with a signed-in user takes part, unless it is excluded in the settings. Each server is used with
+ * one user only: the most recently used signed-in user there (see [selectSignedInOtherServers]), never a mix of users. Each
+ * other server gets its own [ApiClient] with the stored access token and the same per-user device id the session would
+ * use, so the server sees the same device as when the app switches to it.
  *
  * A server that fails or does not answer in time is left out for [DOWN_FOR], so an unreachable server costs one
  * timeout per period instead of one per row.
@@ -85,24 +85,28 @@ class MultiServerRepository(
 	val enabled: Boolean get() = preferences[MultiServerPreferences.mergeEnabled]
 
 	/**
+	 * All other servers with a signed-in user, including excluded ones, for the settings.
+	 */
+	fun signedInOtherServers(): List<SignedInServer> {
+		val currentServerId = currentServerId ?: return emptyList()
+		if (userRepository.currentUser.value == null) return emptyList()
+		return selectSignedInOtherServers(authenticationStore.getServers(), currentServerId)
+	}
+
+	val excludedServerIds: Set<UUID> get() = parseServerIds(preferences[MultiServerPreferences.excludedServerIds])
+
+	/**
 	 * Other servers to show items from, reachable or not. Empty when the feature is off or there is no session.
 	 */
 	fun otherServers(): List<OtherServer> {
 		if (!enabled) return emptyList()
-		val currentServerId = currentServerId ?: return emptyList()
-		val userName = userRepository.currentUser.value?.name?.takeIf { it.isNotBlank() } ?: return emptyList()
+		val excluded = excludedServerIds
 
-		return authenticationStore.getServers()
-			.filterKeys { it != currentServerId }
-			.mapNotNull { (serverId, server) ->
-				val (userId, user) = server.users
-					.filter { (_, user) -> user.accessToken != null && user.name.equals(userName, ignoreCase = true) }
-					.maxByOrNull { (_, user) -> user.lastUsed }
-					?: return@mapNotNull null
-
-				OtherServer(serverId, server.name, userId, client(serverId, server.address, user.accessToken!!, userId))
+		return signedInOtherServers()
+			.filter { it.id !in excluded }
+			.map { server ->
+				OtherServer(server.id, server.name, server.userId, client(server.id, server.address, server.accessToken, server.userId))
 			}
-			.sortedBy { it.name.lowercase() }
 	}
 
 	private fun reachableOtherServers(): List<OtherServer> {
