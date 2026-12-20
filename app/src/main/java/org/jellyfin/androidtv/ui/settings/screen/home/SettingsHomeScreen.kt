@@ -60,5 +60,7 @@ fun SettingsHomeScreen() {
 				modifier = Modifier.focusKey(Routes.HOME_NEXT_UP_CUTOFF)
 			)
 		}
+
+		multiServerHomeSettings()
 	}
 }
