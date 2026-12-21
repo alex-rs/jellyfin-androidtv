@@ -4,6 +4,7 @@ import android.content.Context
 import org.jellyfin.androidtv.util.apiclient.JellyfinImage
 import org.jellyfin.androidtv.util.apiclient.albumPrimaryImage
 import org.jellyfin.androidtv.util.apiclient.itemImages
+import org.jellyfin.androidtv.data.multiserver.mergedLibraryType
 import org.jellyfin.androidtv.util.apiclient.parentImages
 import org.jellyfin.androidtv.util.apiclient.seriesPrimaryImage
 import org.jellyfin.androidtv.util.apiclient.seriesThumbImage
@@ -127,6 +128,7 @@ open class BaseItemDtoBaseRowItem @JvmOverloads constructor(
 			baseItem?.type == BaseItemKind.AUDIO -> baseItem.albumPrimaryImage
 			else -> null
 		} ?: baseItem?.itemImages[ImageType.PRIMARY]
+			?: baseItem?.takeIf { mergedLibraryType(it.id) != null }?.parentImages[ImageType.PRIMARY]
 
 		return when (imageType) {
 			BaseRowImageType.BANNER -> baseItem?.itemImages[ImageType.BANNER] ?: primaryImage

@@ -3,6 +3,7 @@ package org.jellyfin.androidtv.data.multiserver
 import org.jellyfin.sdk.model.api.BaseItemDto
 import org.jellyfin.sdk.model.api.BaseItemKind
 import org.jellyfin.sdk.model.api.CollectionType
+import org.jellyfin.sdk.model.api.ImageType
 import org.jellyfin.sdk.model.api.ItemSortBy
 import org.jellyfin.sdk.model.api.SortOrder
 import java.util.UUID
@@ -39,26 +40,35 @@ fun mergeLibraryTiles(currentViews: List<BaseItemDto>, otherViews: List<BaseItem
 		val type = view.collectionType
 		when {
 			type !in merged -> tiles.add(view)
-			added.add(type!!) -> tiles.add(mergedLibraryTile(type, view.name))
+			added.add(type!!) -> tiles.add(mergedLibraryTile(type, view))
 		}
 	}
 
 	for (type in merged - added) {
-		tiles.add(mergedLibraryTile(type, otherViews.first { it.collectionType == type }.name))
+		tiles.add(mergedLibraryTile(type, otherViews.first { it.collectionType == type }))
 	}
 
 	return tiles
 }
 
-private fun mergedLibraryTile(collectionType: CollectionType, name: String?): BaseItemDto {
+/**
+ * A merged tile has no artwork of its own (its id exists on no server), so it borrows the picture of the library it
+ * stands in for, as a parent image on that library's server.
+ */
+private fun mergedLibraryTile(collectionType: CollectionType, source: BaseItemDto): BaseItemDto {
 	val id = mergedLibraryId(collectionType)
+	val tag = source.imageTags?.get(ImageType.PRIMARY)
 	return BaseItemDto(
 		id = id,
 		type = BaseItemKind.COLLECTION_FOLDER,
-		name = name,
+		name = source.name,
 		collectionType = collectionType,
 		isFolder = true,
 		displayPreferencesId = id.toString().replace("-", ""),
+		serverId = source.serverId,
+		parentPrimaryImageItemId = tag?.let { source.id },
+		parentPrimaryImageTag = tag,
+		primaryImageAspectRatio = source.primaryImageAspectRatio,
 	)
 }
 

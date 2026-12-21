@@ -8,6 +8,7 @@ import io.kotest.matchers.shouldBe
 import org.jellyfin.sdk.model.api.BaseItemDto
 import org.jellyfin.sdk.model.api.BaseItemKind
 import org.jellyfin.sdk.model.api.CollectionType
+import org.jellyfin.sdk.model.api.ImageType
 import org.jellyfin.sdk.model.api.ItemSortBy
 import org.jellyfin.sdk.model.api.SortOrder
 import org.jellyfin.sdk.model.api.UserItemDataDto
@@ -358,6 +359,23 @@ class MergedItemsTests : FunSpec({
 
 			tiles.map { it.id } shouldContainExactly listOf(moviesA.id, mergedLibraryId(CollectionType.TVSHOWS))
 			tiles[1].name shouldBe "Shows"
+		}
+
+		test("a merged tile shows the picture of the library it stands in for, from that library's server") {
+			val serverOfShows = UUID.randomUUID()
+			val moviesA = view("Movies", CollectionType.MOVIES).copy(imageTags = mapOf(ImageType.PRIMARY to "tag-a"))
+			val filmsB = view("Films", CollectionType.MOVIES)
+			val showsB = view("Shows", CollectionType.TVSHOWS)
+				.copy(serverId = serverOfShows.toString(), imageTags = mapOf(ImageType.PRIMARY to "tag-b"))
+
+			val tiles = mergeLibraryTiles(listOf(moviesA), listOf(filmsB, showsB))
+
+			tiles[0].parentPrimaryImageItemId shouldBe moviesA.id
+			tiles[0].parentPrimaryImageTag shouldBe "tag-a"
+			tiles[0].imageTags shouldBe null
+			tiles[1].parentPrimaryImageItemId shouldBe showsB.id
+			tiles[1].parentPrimaryImageTag shouldBe "tag-b"
+			tiles[1].serverId shouldBe serverOfShows.toString()
 		}
 
 		test("types that cannot be merged and types only on the active server stay as they are") {

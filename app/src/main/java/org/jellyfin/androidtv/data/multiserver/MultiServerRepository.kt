@@ -294,6 +294,8 @@ class MultiServerRepository(
 	 * [takePendingItem]). Returns false when [item] belongs to the active server.
 	 */
 	fun openOnItsServer(context: Context, item: BaseItemDto?): Boolean {
+		// Merged library tiles carry a server id only for their artwork; they always open the merged grid here.
+		if (mergedLibraryType(item?.id) != null) return false
 		val server = otherServerOf(item) ?: return false
 
 		// Switching to a server that does not answer would end the session and show the server list
